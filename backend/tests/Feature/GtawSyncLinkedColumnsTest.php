@@ -516,3 +516,63 @@ test('roster content update API endpoint de-links stale linked_id and linked_dis
     expect($updatedRow->linked_id['name'] ?? null)->toBeNull();
     expect($updatedRow->linked_display['name'] ?? null)->toBeNull();
 });
+
+test('syncing gtaw reads ABAS from UCP v3 data.members structure and computes total_abas', function () {
+    $this->mock(GtawService::class, function ($mock) {
+        $mock->shouldReceive('getFactionMembers')->andReturn([
+            'data' => [
+                'id' => 10,
+                'name' => 'LSSD',
+                'short_name' => 'LSSD',
+                'members' => [
+                    [
+                        'user_id' => 789,
+                        'character_id' => 12345,
+                        'character_name' => 'John Doe',
+                        'rank' => 15,
+                        'rank_name' => 'Sheriff',
+                    ],
+                    [
+                        'user_id' => 789,
+                        'character_id' => 12346,
+                        'character_name' => 'Johnny Alt',
+                        'rank' => 4,
+                        'rank_name' => 'Deputy',
+                    ],
+                ],
+            ],
+        ]);
+
+        $mock->shouldReceive('getFactionAbas')->andReturn([
+            'data' => [
+                'id' => 10,
+                'name' => 'LSSD',
+                'short_name' => 'LSSD',
+                'members' => [
+                    [
+                        'user_id' => 789,
+                        'character_id' => 12345,
+                        'character_name' => 'John Doe',
+                        'abas' => '1.25',
+                    ],
+                    [
+                        'user_id' => 789,
+                        'character_id' => 12346,
+                        'character_name' => 'Johnny Alt',
+                        'abas' => '0.50',
+                    ],
+                ],
+            ],
+        ]);
+    });
+
+    $response = $this->actingAs($this->leader)->postJson('/api/factions/lssd/integrations/gtaw/sync');
+    $response->assertStatus(200);
+
+    $entries = $this->charDb->entries()->where('is_active', true)->get()->keyBy(fn ($e) => $e->data['char_id']);
+
+    expect($entries[12345]->data['abas'])->toBe('1.25');
+    expect($entries[12345]->data['total_abas'])->toBe('1.75');
+    expect($entries[12346]->data['abas'])->toBe('0.50');
+    expect($entries[12346]->data['total_abas'])->toBe('1.75');
+});

@@ -50,7 +50,9 @@ class GtawSyncService
 
             // Optional: Fetch ABAS data if available
             $abasRes = $this->gtawService->getFactionAbas($user->gtaw_access_token, $faction->gtaw_faction_id);
-            $abasData = collect(($abasRes && isset($abasRes['data'])) ? $abasRes['data'] : [])
+            $rawAbas = $abasRes['data']['members']
+                ?? (isset($abasRes['data']) && is_array($abasRes['data']) && array_is_list($abasRes['data']) ? $abasRes['data'] : []);
+            $abasData = collect($rawAbas)
                 ->keyBy('character_id')
                 ->toArray();
 
