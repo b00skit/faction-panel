@@ -17,8 +17,11 @@ interface RecordBrowserProps {
 export default function RecordBrowser({ database, shortname, permissions, user, onBack }: RecordBrowserProps) {
     const [searchParams, setSearchParams] = useSearchParams();
     const [entries, setEntries] = useState<any[]>([]);
+    const [totalEntries, setTotalEntries] = useState(0);
+    const [totalPages, setTotalPages] = useState(1);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
+    const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
     const [showEntryModal, setShowEntryModal] = useState<any | null>(null);
     const [isSaving, setIsSaving] = useState(false);
     const [entryData, setEntryData] = useState<any>({});
@@ -27,25 +30,56 @@ export default function RecordBrowser({ database, shortname, permissions, user, 
     const [selectedEntryDetails, setSelectedEntryDetails] = useState<any | null>(null);
     const [loadingDetails, setLoadingDetails] = useState(false);
     const [currentPage, setCurrentPage] = useState(1);
+    const pageSize = 100;
 
     const hasDBPermission = (perm: string) => {
         if (permissions.includes('administrator') || permissions.includes('global_faction_record_moderation')) return true;
         return true; 
     };
 
-    const fetchEntries = async () => {
+    const resolveRecordFromParam = async (recordParam: string, loadedEntries: any[]) => {
+        let targetEntry = loadedEntries.find((e: any) => String(e.entry_id) === recordParam || String(e.id) === recordParam);
+        if (!targetEntry) {
+            try {
+                const lookupRes = await api.get(`/factions/${shortname}/records/${database.id}/entries`, {
+                    params: { entry_id: recordParam, per_page: 1 },
+                });
+                const lookupEntries = Array.isArray(lookupRes.data) ? lookupRes.data : (lookupRes.data.data || []);
+                targetEntry = lookupEntries[0];
+            } catch {
+                // Ignore lookup error and leave unselected
+            }
+        }
+        if (targetEntry) {
+            if (selectedEntry?.id !== targetEntry.id) {
+                await fetchEntryDetails(targetEntry);
+            }
+            if (searchParams.get('edit') === 'true' && !showEntryModal) {
+                openEditModal(targetEntry);
+            }
+        }
+    };
+
+    const fetchEntries = async (page = currentPage, search = debouncedSearchQuery) => {
         try {
-            const res = await api.get(`/factions/${shortname}/records/${database.id}/entries`);
+            const params: Record<string, any> = {
+                page,
+                per_page: pageSize,
+            };
+            if (search.trim()) {
+                params.search = search.trim();
+            }
+
+            const res = await api.get(`/factions/${shortname}/records/${database.id}/entries`, { params });
             const loadedEntries = Array.isArray(res.data) ? res.data : (res.data.data || []);
             setEntries(loadedEntries);
+            setTotalEntries(res.data?.total ?? loadedEntries.length);
+            setTotalPages(Math.max(1, res.data?.last_page ?? 1));
 
             // Sync with URL
             const recordParam = searchParams.get('record');
             if (recordParam && !selectedEntry) {
-                const targetEntry = loadedEntries.find((e: any) => String(e.entry_id) === recordParam || String(e.id) === recordParam);
-                if (targetEntry) {
-                    fetchEntryDetails(targetEntry);
-                }
+                await resolveRecordFromParam(recordParam, loadedEntries);
             } else if (!recordParam) {
                 // If no record param, ensure nothing is selected
                 setSelectedEntry(null);
@@ -82,27 +116,30 @@ export default function RecordBrowser({ database, shortname, permissions, user, 
     };
 
     useEffect(() => {
-        fetchEntries();
+        const timer = setTimeout(() => {
+            setDebouncedSearchQuery(searchQuery);
+            setCurrentPage(1);
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [searchQuery]);
+
+    useEffect(() => {
+        setLoading(true);
+        setCurrentPage(1);
+        setSearchQuery('');
+        setDebouncedSearchQuery('');
     }, [database.id]);
 
     useEffect(() => {
-        setCurrentPage(1);
-    }, [searchQuery, database.id]);
+        fetchEntries(currentPage, debouncedSearchQuery);
+    }, [database.id, currentPage, debouncedSearchQuery]);
 
     useEffect(() => {
-        if (entries.length > 0) {
-            const recordParam = searchParams.get('record');
-            const targetEntry = entries.find((e: any) => String(e.entry_id) === recordParam || String(e.id) === recordParam);
-            if (targetEntry) {
-                if (selectedEntry?.id !== targetEntry.id) fetchEntryDetails(targetEntry);
-                
-                // If edit parameter is present, open the edit modal
-                if (searchParams.get('edit') === 'true' && !showEntryModal) {
-                    openEditModal(targetEntry);
-                }
-            }
+        const recordParam = searchParams.get('record');
+        if (recordParam && !loading) {
+            resolveRecordFromParam(recordParam, entries);
         }
-    }, [searchParams, entries]);
+    }, [searchParams]);
 
     const fetchEntryDetails = async (entry: any) => {
         setLoadingDetails(true);
@@ -206,19 +243,9 @@ export default function RecordBrowser({ database, shortname, permissions, user, 
         return <Loading message={`Loading Record #${recordParam}...`} />;
     }
 
-    const pageSize = 500;
-
-    const filteredEntries = entries.filter(entry => {
-        const searchStr = searchQuery.toLowerCase();
-        return Object.values(entry.data || {}).some(val => 
-            String(val).toLowerCase().includes(searchStr)
-        ) || String(entry.entry_id).includes(searchStr);
-    });
-
-    const totalPages = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
     const safePage = Math.min(Math.max(1, currentPage), totalPages);
     const startIndex = (safePage - 1) * pageSize;
-    const paginatedEntries = filteredEntries.slice(startIndex, startIndex + pageSize);
+    const paginatedEntries = entries;
 
     const renderFieldValue = (field: any, value: any) => {
         if (value === null || value === undefined || value === '') return <span className="text-muted/40 italic">Empty</span>;
@@ -816,7 +843,7 @@ export default function RecordBrowser({ database, shortname, permissions, user, 
                 <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-muted" size={16} />
                 <input 
                     type="text"
-                    placeholder={`Search ${entries.length} records...`}
+                    placeholder={`Search ${totalEntries} records...`}
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
                     className="w-full bg-card border border-border p-4 pl-12 rounded-lg text-sm text-text focus:border-accent outline-none transition shadow-sm"
@@ -826,17 +853,17 @@ export default function RecordBrowser({ database, shortname, permissions, user, 
             <div className="flex-1 overflow-auto min-h-0">
                 {renderDisplay()}
 
-                {filteredEntries.length === 0 && (
+                {entries.length === 0 && (
                     <div className="py-20 flex flex-col items-center justify-center border-2 border-dashed border-border rounded-2xl bg-card/30">
                         <Database size={48} className="text-muted opacity-20 mb-4" />
                         <p className="text-sm font-bold text-muted uppercase tracking-widest">No records found</p>
                     </div>
                 )}
 
-                {filteredEntries.length > 0 && (
+                {totalEntries > 0 && (
                     <div className="mt-6 pt-4 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-bold text-muted shrink-0">
                         <div>
-                            Showing <span className="text-text font-black">{startIndex + 1}</span> to <span className="text-text font-black">{Math.min(startIndex + pageSize, filteredEntries.length)}</span> of <span className="text-text font-black">{filteredEntries.length}</span> records ({pageSize} per page)
+                            Showing <span className="text-text font-black">{startIndex + 1}</span> to <span className="text-text font-black">{Math.min(startIndex + entries.length, totalEntries)}</span> of <span className="text-text font-black">{totalEntries}</span> records ({pageSize} per page)
                         </div>
                         {totalPages > 1 && (
                             <div className="flex items-center gap-2">

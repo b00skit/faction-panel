@@ -24,11 +24,32 @@ class FactionRecordEntryController extends Controller
             ->with('creator:id,username')
             ->orderBy('entry_id', 'desc');
 
-        if ($request->has('page') || $request->has('per_page')) {
-            $entries = $query->paginate($request->query('per_page', 500));
-        } else {
-            $entries = $query->get();
+        if ($request->filled('entry_id')) {
+            $query->where('entry_id', (int) $request->query('entry_id'));
         }
+
+        $search = trim((string) $request->query('search', ''));
+        if ($search !== '') {
+            $driver = $database->getConnection()->getDriverName();
+            $lowerSearch = '%'.mb_strtolower($search).'%';
+            $entrySearch = '%'.ltrim($search, '#').'%';
+
+            $query->where(function ($q) use ($driver, $lowerSearch, $entrySearch, $search) {
+                if ($driver === 'pgsql') {
+                    $q->whereRaw('CAST(entry_id AS TEXT) ILIKE ?', [$entrySearch])
+                        ->orWhereRaw('CAST(data AS TEXT) ILIKE ?', ['%'.$search.'%']);
+                } elseif (in_array($driver, ['mysql', 'mariadb'], true)) {
+                    $q->whereRaw('CAST(entry_id AS CHAR) LIKE ?', [$entrySearch])
+                        ->orWhereRaw('LOWER(CAST(data AS CHAR)) LIKE ?', [$lowerSearch]);
+                } else {
+                    $q->whereRaw('CAST(entry_id AS TEXT) LIKE ?', [$entrySearch])
+                        ->orWhereRaw('LOWER(CAST(data AS TEXT)) LIKE ?', [$lowerSearch]);
+                }
+            });
+        }
+
+        $perPage = max(1, min((int) $request->query('per_page', 100), 500));
+        $entries = $query->paginate($perPage);
 
         $this->audit('record_entry.index', "Viewed entries for record database '{$database->name}'", $database->faction_id, $database);
 
